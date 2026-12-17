@@ -2,7 +2,8 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { FileUp, ShieldCheck, X } from '@lucide/vue'
-import { formatSize } from '../lib/api'
+import { api, formatSize } from '../lib/api'
+import { supabase } from '../lib/supabase'
 import { queryClient } from '../query'
 import type { DocumentItem } from '../types'
 const router = useRouter()
@@ -28,34 +29,26 @@ async function upload(file?: File) {
     return
   }
   uploading.value = true
-  progress.value = 0
-  const form = new FormData()
-  form.append('file', file)
+  progress.value = 10
   try {
-    const { authHeaders } = await import('../lib/api')
-    const headers = await authHeaders()
-    const doc = await new Promise<DocumentItem>((resolve, reject) => {
-      const request = new XMLHttpRequest()
-      request.open('POST', '/api/documents')
-      request.withCredentials = true
-      const auth = headers.get('authorization')
-      if (auth) request.setRequestHeader('Authorization', auth)
-      request.upload.onprogress = (event) => {
-        if (event.lengthComputable) progress.value = Math.round((event.loaded / event.total) * 95)
-      }
-      request.onerror = () =>
-        reject(new Error('Network error while uploading. Check your connection and try again.'))
-      request.onload = () => {
-        const payload = JSON.parse(request.responseText || '{}')
-        if (request.status >= 200 && request.status < 300) resolve(payload)
-        else
-          reject(
-            new Error(
-              payload.message || payload.error?.message || `Upload failed (${request.status}).`,
-            ),
-          )
-      }
-      request.send(form)
+    const { storageKey, token, bucket, mimeType } = await api<{
+      storageKey: string
+      token: string
+      bucket: string
+      mimeType: string
+    }>('/documents/upload-url', {
+      method: 'POST',
+      body: JSON.stringify({ filename: file.name, size: file.size }),
+    })
+    progress.value = 35
+    const { error: uploadError } = await supabase.storage
+      .from(bucket)
+      .uploadToSignedUrl(storageKey, token, file, { contentType: mimeType })
+    if (uploadError) throw new Error(uploadError.message)
+    progress.value = 85
+    const doc = await api<DocumentItem>('/documents', {
+      method: 'POST',
+      body: JSON.stringify({ storageKey, filename: file.name, fileSize: file.size }),
     })
     progress.value = 100
     await queryClient.invalidateQueries({ queryKey: ['documents'] })

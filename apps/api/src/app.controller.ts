@@ -159,9 +159,24 @@ export class AppController implements OnModuleInit, OnModuleDestroy {
     const url = new URL('https://serpapi.com/search.json')
     url.searchParams.set('engine', 'google_gemini')
     url.searchParams.set('api_key', key)
-    url.searchParams.set('q', prompt.slice(0, 12_000))
+    let q = prompt.slice(0, 4_000)
+    while (encodeURIComponent(q).length > 5_500 && q.length > 500) {
+      q = q.slice(0, q.length - 250)
+    }
+    url.searchParams.set('q', q)
     const response = await fetch(url, { signal })
-    if (!response.ok) throw new Error(`SerpApi returned ${response.status}. Please try again.`)
+    if (!response.ok) {
+      const bodyText = await response.text().catch(() => '')
+      let detail = ''
+      try {
+        detail = (JSON.parse(bodyText) as { error?: string }).error || ''
+      } catch {
+        detail = bodyText.slice(0, 200)
+      }
+      throw new Error(
+        `SerpApi returned ${response.status}${detail ? `: ${detail}` : ''}. Please try again.`,
+      )
+    }
     const data = (await response.json()) as {
       error?: string
       reconstructed_markdown?: string
@@ -328,54 +343,122 @@ export class AppController implements OnModuleInit, OnModuleDestroy {
     if (q) query = query.ilike('name', `%${q}%`)
     return this.sb(await query)
   }
-  @Post('documents')
+  @Post('documents/upload-url')
   @UseGuards(AuthGuard)
-  @UseInterceptors(
-    FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: maxUploadBytes } }),
-  )
-  async upload(@Req() req: UserRequest, @UploadedFile() file?: Express.Multer.File) {
-    if (!file)
-      throw new BadRequestException({
-        code: 'INVALID_FILE_TYPE',
-        message: 'Choose a PDF or CSV file to upload.',
-      })
-    const lower = file.originalname.toLowerCase()
+  async createUploadUrl(
+    @Req() req: UserRequest,
+    @Body() body: { filename?: string; size?: number },
+  ) {
+    const filename = typeof body?.filename === 'string' ? body.filename.trim() : ''
+    const lower = filename.toLowerCase()
     const ext = lower.endsWith('.pdf') ? '.pdf' : lower.endsWith('.csv') ? '.csv' : ''
     if (!ext)
       throw new BadRequestException({
         code: 'INVALID_FILE_TYPE',
         message: 'Only PDF and CSV files are supported.',
       })
-    if (
-      ext === '.pdf' &&
-      (file.mimetype !== 'application/pdf' || file.buffer.subarray(0, 5).toString() !== '%PDF-')
-    )
+    const size = Number(body?.size)
+    if (!Number.isFinite(size) || size <= 0 || size > maxUploadBytes)
       throw new BadRequestException({
-        code: 'INVALID_FILE_TYPE',
-        message: 'This file is not a valid PDF.',
-      })
-    if (ext === '.csv' && (!file.size || file.buffer.includes(0)))
-      throw new BadRequestException({
-        code: 'INVALID_FILE_TYPE',
-        message: 'This file is not a valid CSV.',
+        code: 'INVALID_FILE_SIZE',
+        message: `File size must be between 1 byte and ${Math.round(maxUploadBytes / 1024 / 1024)} MB.`,
       })
     const mimeType = ext === '.pdf' ? 'application/pdf' : 'text/csv'
     const storageKey = `${this.user(req)}/${randomUUID()}${ext}`
-    const { error: uploadError } = await this.supabase.admin.storage
-      .from(storageBucket())
-      .upload(storageKey, file.buffer, { contentType: mimeType, upsert: false })
-    if (uploadError)
-      throw new BadRequestException({ code: 'STORAGE_UPLOAD_FAILED', message: uploadError.message })
+    const bucket = storageBucket()
+    const { data, error } = await this.supabase.admin.storage
+      .from(bucket)
+      .createSignedUploadUrl(storageKey)
+    if (error || !data)
+      throw new BadRequestException({
+        code: 'STORAGE_UPLOAD_FAILED',
+        message: error?.message || 'Could not create upload URL.',
+      })
+    return { storageKey, token: data.token, bucket, mimeType }
+  }
+  @Post('documents')
+  @UseGuards(AuthGuard)
+  @UseInterceptors(
+    FileInterceptor('file', { storage: memoryStorage(), limits: { fileSize: maxUploadBytes } }),
+  )
+  async upload(
+    @Req() req: UserRequest,
+    @UploadedFile() file?: Express.Multer.File,
+    @Body() body?: { storageKey?: string; filename?: string; fileSize?: number },
+  ) {
+    const userId = this.user(req)
+    let storageKey: string
+    let originalFilename: string
+    let ext: '.pdf' | '.csv'
+    let mimeType: string
+    let fileSize: number
+
+    if (file) {
+      const lower = file.originalname.toLowerCase()
+      const parsedExt = lower.endsWith('.pdf') ? '.pdf' : lower.endsWith('.csv') ? '.csv' : ''
+      if (!parsedExt)
+        throw new BadRequestException({
+          code: 'INVALID_FILE_TYPE',
+          message: 'Only PDF and CSV files are supported.',
+        })
+      if (
+        parsedExt === '.pdf' &&
+        (file.mimetype !== 'application/pdf' || file.buffer.subarray(0, 5).toString() !== '%PDF-')
+      )
+        throw new BadRequestException({
+          code: 'INVALID_FILE_TYPE',
+          message: 'This file is not a valid PDF.',
+        })
+      if (parsedExt === '.csv' && (!file.size || file.buffer.includes(0)))
+        throw new BadRequestException({
+          code: 'INVALID_FILE_TYPE',
+          message: 'This file is not a valid CSV.',
+        })
+      ext = parsedExt
+      mimeType = ext === '.pdf' ? 'application/pdf' : 'text/csv'
+      originalFilename = file.originalname
+      fileSize = file.size
+      storageKey = `${userId}/${randomUUID()}${ext}`
+      const { error: uploadError } = await this.supabase.admin.storage
+        .from(storageBucket())
+        .upload(storageKey, file.buffer, { contentType: mimeType, upsert: false })
+      if (uploadError)
+        throw new BadRequestException({ code: 'STORAGE_UPLOAD_FAILED', message: uploadError.message })
+    } else if (typeof body?.storageKey === 'string' && body.storageKey.startsWith(`${userId}/`)) {
+      storageKey = body.storageKey
+      originalFilename = typeof body.filename === 'string' ? body.filename.trim() : ''
+      const lower = (originalFilename || storageKey).toLowerCase()
+      const parsedExt = lower.endsWith('.pdf') ? '.pdf' : lower.endsWith('.csv') ? '.csv' : ''
+      if (!parsedExt || !originalFilename)
+        throw new BadRequestException({
+          code: 'INVALID_FILE_TYPE',
+          message: 'Only PDF and CSV files are supported.',
+        })
+      fileSize = Number(body.fileSize)
+      if (!Number.isFinite(fileSize) || fileSize <= 0 || fileSize > maxUploadBytes)
+        throw new BadRequestException({
+          code: 'INVALID_FILE_SIZE',
+          message: `File size must be between 1 byte and ${Math.round(maxUploadBytes / 1024 / 1024)} MB.`,
+        })
+      ext = parsedExt
+      mimeType = ext === '.pdf' ? 'application/pdf' : 'text/csv'
+    } else {
+      throw new BadRequestException({
+        code: 'INVALID_FILE_TYPE',
+        message: 'Choose a PDF or CSV file to upload.',
+      })
+    }
+
     const doc = this.sb(
       await this.supabase.admin
         .from('documents')
         .insert({
-          user_id: this.user(req),
-          name: basename(file.originalname, ext).slice(0, 180),
-          original_filename: file.originalname,
+          user_id: userId,
+          name: basename(originalFilename, ext).slice(0, 180),
+          original_filename: originalFilename,
           storage_key: storageKey,
           mime_type: mimeType,
-          file_size: file.size,
+          file_size: fileSize,
           status: 'QUEUED',
         })
         .select(DOC_SELECT)
@@ -773,10 +856,13 @@ export class AppController implements OnModuleInit, OnModuleDestroy {
       },
       { role: 'user', content: context },
     ])
-    const jsonText = text
+    const cleaned = text
       .replace(/^```(?:json)?\s*/i, '')
       .replace(/\s*```$/, '')
       .trim()
+    const start = cleaned.indexOf('{')
+    const end = cleaned.lastIndexOf('}')
+    const jsonText = start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned
     const content = JSON.parse(jsonText)
     return this.sb(
       await this.supabase.admin
