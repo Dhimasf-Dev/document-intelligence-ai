@@ -306,6 +306,43 @@ export class AppController implements OnModuleInit, OnModuleDestroy {
       email: data.user.email,
     }
   }
+  @Post('auth/guest')
+  @HttpCode(200)
+  async guestLogin(@Res({ passthrough: true }) res: Response) {
+    const email = `guest-${randomUUID()}@guest.papertrail.local`
+    const password = `${randomUUID()}${randomUUID()}`
+    const { data: created, error: createError } = await this.supabase.admin.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: { full_name: 'Guest', is_guest: true },
+    })
+    if (createError || !created.user)
+      throw new BadRequestException({
+        code: 'GUEST_LOGIN_FAILED',
+        message: createError?.message || 'Could not create guest session.',
+      })
+    const { data, error } = await this.supabase.createAuthClient().auth.signInWithPassword({
+      email,
+      password,
+    })
+    if (error || !data.user || !data.session)
+      throw new UnauthorizedException({
+        code: 'GUEST_LOGIN_FAILED',
+        message: error?.message || 'Could not sign in as guest.',
+      })
+    this.cookies(
+      res,
+      data.session.access_token,
+      data.session.refresh_token,
+      data.session.expires_in,
+    )
+    return {
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+      user: { id: data.user.id, name: 'Guest', email: data.user.email },
+    }
+  }
   @Post('auth/logout') @HttpCode(204) async logout(@Req() req: Request, @Res() res: Response) {
     const token = req.headers.cookie
       ?.split(';')

@@ -10,9 +10,13 @@ const isRegister = computed(() => route.path === '/register')
 const name = ref('')
 const email = ref('')
 const password = ref('')
+const MAX_GUEST_USES = 5
+const GUEST_USES_KEY = 'adi_guest_uses'
 const visible = ref(false)
 const busy = ref(false)
 const error = ref('')
+const guestUses = ref(Math.max(0, Number(localStorage.getItem(GUEST_USES_KEY)) || 0))
+const guestRemaining = computed(() => Math.max(0, MAX_GUEST_USES - guestUses.value))
 async function submit() {
   busy.value = true
   error.value = ''
@@ -22,6 +26,21 @@ async function submit() {
     router.push(typeof route.query.redirect === 'string' ? route.query.redirect : '/')
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : 'Something went wrong. Please try again.'
+  } finally {
+    busy.value = false
+  }
+}
+async function loginGuest() {
+  if (guestRemaining.value <= 0 || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await auth.loginAsGuest()
+    guestUses.value += 1
+    localStorage.setItem(GUEST_USES_KEY, String(guestUses.value))
+    router.push(typeof route.query.redirect === 'string' ? route.query.redirect : '/')
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : 'Guest login failed. Please try again.'
   } finally {
     busy.value = false
   }
@@ -117,6 +136,14 @@ async function submit() {
             <span>{{
               busy ? 'Please wait…' : isRegister ? 'Create account' : 'Sign in'
             }}</span><span>→</span>
+          </button>
+          <button
+            type="button"
+            class="quiet-button auth-guest"
+            :disabled="busy || guestRemaining <= 0"
+            @click="loginGuest"
+          >
+            <span>{{ `Login as a Guest (${guestRemaining} left)` }}</span>
           </button>
         </form>
         <div class="auth-switch">

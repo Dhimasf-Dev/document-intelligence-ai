@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import type { User as SupabaseUser } from '@supabase/supabase-js'
+import { api } from '../lib/api'
 import { supabase } from '../lib/supabase'
 import type { User } from '../types'
 
@@ -52,10 +53,23 @@ export const useAuthStore = defineStore('auth', () => {
     initialized.value = true
   }
 
+  async function loginAsGuest() {
+    const data = await api<{ access_token: string; refresh_token: string }>('/auth/guest', {
+      method: 'POST',
+    })
+    const { data: sessionData, error } = await supabase.auth.setSession({
+      access_token: data.access_token,
+      refresh_token: data.refresh_token,
+    })
+    if (error) throw new Error(error.message)
+    user.value = mapUser(sessionData.user)
+    initialized.value = true
+  }
+
   async function logout() {
     await supabase.auth.signOut()
     user.value = null
   }
 
-  return { user, initialized, initialize, login, register, logout }
+  return { user, initialized, initialize, login, register, loginAsGuest, logout }
 })

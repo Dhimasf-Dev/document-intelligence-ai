@@ -2602,6 +2602,25 @@ a {
   justify-content: space-between;
   padding: 0 12px;
 }
+.auth-guest {
+  width: 100%;
+  height: 36px;
+  font-size: 10px;
+  font-weight: 500;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: #eff3ee;
+  color: #2f4237;
+  transition: 0.15s;
+}
+.auth-guest:hover:not(:disabled) {
+  background: #e4ebe2;
+}
+.auth-guest:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .auth-error {
   padding: 8px;
   border-radius: 4px;
