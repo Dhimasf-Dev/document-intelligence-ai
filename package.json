@@ -1,0 +1,32 @@
+{
+  "name": "document-intelligence-ai",
+  "private": true,
+  "version": "1.0.0",
+  "workspaces": [
+    "apps/web",
+    "apps/api"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c blue,green \"npm run dev -w @adi/api\" \"npm run dev -w @adi/web\"",
+    "build": "npm run build -w @adi/api && npm run build -w @adi/web",
+    "format": "prettier --write \"apps/**/*.{ts,vue,css,json,html,md,yml}\" package.json README.md docker-compose.yml",
+    "format:check": "prettier --check \"apps/**/*.{ts,vue,css,json,html,md,yml}\" package.json README.md docker-compose.yml"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "prettier": "^3.10.3"
+  },
+  "allowScripts": {
+    "@prisma/client@6.19.3": true,
+    "bcrypt@6.0.0": true,
+    "esbuild@0.28.2": true,
+    "msgpackr-extract@3.0.7": true,
+    "vue-demi@0.14.10": true,
+    "prisma@7.10.1": true,
+    "@prisma/engines@7.10.1": true
+  },
+  "overrides": {
+    "effect": "^3.22.6",
+    "semver": "^7.8.6"
+  }
+}
